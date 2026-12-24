@@ -8,6 +8,7 @@ High-performance C++ GNSS log merger for NovAtel OEM7 and Unicore N4 ASCII logs.
 - The auxiliary file can contain any combination of:
   - INSPVA
   - NovAtel EPH / ION messages
+  - BASERANGEA base station observations with a NovAtel-style header
   - NovAtel-style SBAS1A–SBAS26A and SBAS28A correction messages
   - Unicore N4 EPH / ION messages
 - Streaming processing suitable for multi-GB logs.
@@ -48,14 +49,15 @@ The eligible target records are:
 Insertion behavior differs by auxiliary record type:
 
 - `INSPVA` is epoch-matched to the first valid target within `tolerance_us`.
-- EPH/ION and SBAS1A–SBAS26A/SBAS28A records are state-bearing navigation/correction data. A CRC-valid EPH/ION/SBAS record that is earlier than the next valid target is preserved and inserted before that target instead of being discarded. Records at the target epoch (or within `tolerance_us`) are also inserted before the target.
-- This rule also applies to the first target in the input file, so EPH/ION/SBAS records whose header GPST is earlier than the first RANGE/other eligible target are retained.
+- EPH/ION, SBAS and `BASERANGEA` records are inserted once before the first valid target whose GPST is at or after the record's header time, allowing for `tolerance_us` (default 0). This includes records earlier than the first target.
+- If no eligible target remains, the merger counts the record as unmatched and leaves it out of the output.
 
 ## Supported auxiliary messages
 
 ### NovAtel OEM7
 
 - INSPVA / INSPVAA
+- BASERANGEA (exact name, auxiliary file only)
 - GLOEPHEMERISA
 - QZSSEPHEMERISA
 - GALEPHEMERISA
@@ -81,14 +83,11 @@ Insertion behavior differs by auxiliary record type:
 - GALEPH
 - IRNSSEPH
 
-SBAS message times are read from the NovAtel-style header (GPS week in field
-6, seconds-of-week in field 7, counting from 1). The message is CRC-validated,
-inserted unchanged, and never decoded or modified. As with EPH/ION, each
-eligible SBAS record is inserted once before the first CRC-valid target whose
-GPST is at or after the correction record's header time (subject to
-`tolerance_us`). If no such target exists, it is counted as unmatched and
-not appended to the output. The auxiliary stream must be in nondecreasing
-GPST order, including when mixing SBAS with EPH/ION/INSPVA.
+For BASERANGEA and SBAS, the merger reads GPS week and seconds-of-week
+from fields 6 and 7 of the NovAtel-style long ASCII header (counting from 1).
+It validates the CRC and copies the message without decoding or changing
+the payload. Keep the auxiliary file in nondecreasing GPST order across all
+message types. Records with equal timestamps retain their original order.
 
 ## Build
 

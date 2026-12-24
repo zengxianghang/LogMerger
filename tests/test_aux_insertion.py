@@ -1,4 +1,4 @@
-"""Regression tests for SBAS1A–SBAS26A and SBAS28A insertion using NovAtel long ASCII headers.
+"""Regression tests for auxiliary record insertion using NovAtel long ASCII headers.
 
 Run after building the executable:
   LOGMERGER_EXE=/path/to/merge_aux_into_input python -m unittest discover -s tests -v
@@ -31,7 +31,7 @@ def record(name, sow, week=2430, payload="1,2"):
 
 
 @unittest.skipUnless(EXE.is_file(), "Build LogMerger first or set LOGMERGER_EXE")
-class SbasInsertionTests(unittest.TestCase):
+class AuxInsertionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -54,6 +54,41 @@ class SbasInsertionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
         self.assertEqual(output_file.read_bytes(), expected)
         return proc.stderr.decode(errors="replace")
+
+    def test_baserangea_before_first_valid_target_and_between_epochs(self):
+        early = record("BASERANGEA", "90.000", payload="1,12,0,20345678.12")
+        between = record("BASERANGEA", "100.500")
+        damaged = record("RANGEA", "99.000").replace(b";1,2", b";9,2")
+        first = record("RANGEA", "100.000")
+        second = record("PSRPOSA", "101.000")
+        stderr = self.assert_merged(damaged + first + second, early + between,
+                                    damaged + early + first + between + second)
+        self.assertRegex(stderr, r"NovAtel BASERANGEA\s*:\s*2\b")
+
+    def test_baserangea_mixed_order_and_same_epoch_targets(self):
+        stale = record("INSPVAA", "99.000")
+        mixed = (record("GPSEPHEMA", "100.000") + record("BASERANGEA", "100.000")
+                 + record("INSPVAA", "100.000") + record("SBAS26A", "100.000"))
+        targets = record("BESTPOSA", "100.000") + record("RANGEA", "100.000")
+        self.assert_merged(targets, stale + mixed, mixed + targets)
+
+    def test_baserangea_tolerance_boundary_and_unmatched_tail(self):
+        first = record("RANGEA", "100.000")
+        second = record("RANGEA", "101.000")
+        at_limit = record("BASERANGEA", "100.000100")
+        beyond = record("BASERANGEA", "100.000101")
+        tail = record("BASERANGEA", "101.000101")
+        self.assert_merged(first + second, at_limit + beyond + tail,
+                           at_limit + first + beyond + second, tolerance_us=100)
+
+    def test_baserangea_invalid_records_and_similar_names_are_ignored(self):
+        bad_crc = record("BASERANGEA", "99.000").replace(b";1,2", b";9,2")
+        invalid = (bad_crc + record("BASERANGEA", "bad-time")
+                   + record("BASERANGE2A", "99.000") + record("BASERANGEAA", "99.000"))
+        good = record("BASERANGEA", "100.000")
+        target = record("RANGEA", "100.000")
+        stderr = self.assert_merged(target, invalid + good, good + target)
+        self.assertRegex(stderr, r"NovAtel BASERANGEA\s*:\s*1\b")
 
     def test_all_27_supported_types_are_inserted_before_first_range(self):
         sbas = b"".join(record(f"SBAS{mt}A", "123455.900")
@@ -112,7 +147,7 @@ class SbasInsertionTests(unittest.TestCase):
         r2 = record("RANGEA", "0.100", week=2431)
         stderr = self.assert_merged(r1 + r2, old_sbas + newer_sbas + after_last,
                                     old_sbas + r1 + newer_sbas + r2)
-        self.assertIn("unmatched EPH/ION/SBAS after", stderr)
+        self.assertRegex(stderr, r"unmatched EPH/ION/SBAS/BASERANGEA after\s*:\s*1\b")
 
     def test_future_within_tolerance_matches_first_target(self):
         sbas = record("SBAS2A", "100.000050")
