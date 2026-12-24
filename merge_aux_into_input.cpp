@@ -106,6 +106,7 @@ enum class AuxLogType {
     kNovatelIonUtc,
     kNovatelBd2IonUtc,
     kNovatelSbas,
+    kNovatelBaseRange,
 
     // Unicore N4 long ASCII logs.
     kUnicoreGpsIon,
@@ -156,6 +157,7 @@ struct Stats {
     uint64_t novatelIonUtcLines = 0;
     uint64_t novatelBd2IonUtcLines = 0;
     uint64_t novatelSbasLines = 0;
+    uint64_t novatelBaseRangeLines = 0;
 
     uint64_t unicoreGpsIonLines = 0;
     uint64_t unicoreBd3IonLines = 0;
@@ -363,8 +365,9 @@ AuxLogType ClassifyAuxLine(std::string_view line) {
         return AuxLogType::kNovatelBd2IonUtc;
     }
 
-    // SBAS corrections use the NovAtel long ASCII header and the same
-    // carry-forward insertion rules as EPH/ION/SBAS.
+    if (name == "BASERANGEA") {
+        return AuxLogType::kNovatelBaseRange;
+    }
     if (IsNovatelSbasName(name)) {
         return AuxLogType::kNovatelSbas;
     }
@@ -443,6 +446,7 @@ void CountAuxLine(AuxLogType type, Stats &stats) {
         case AuxLogType::kNovatelIonUtc: ++stats.novatelIonUtcLines; break;
         case AuxLogType::kNovatelBd2IonUtc: ++stats.novatelBd2IonUtcLines; break;
         case AuxLogType::kNovatelSbas: ++stats.novatelSbasLines; break;
+        case AuxLogType::kNovatelBaseRange: ++stats.novatelBaseRangeLines; break;
         case AuxLogType::kUnicoreGpsIon: ++stats.unicoreGpsIonLines; break;
         case AuxLogType::kUnicoreBd3Ion: ++stats.unicoreBd3IonLines; break;
         case AuxLogType::kUnicoreBdsIon: ++stats.unicoreBdsIonLines; break;
@@ -960,7 +964,7 @@ int Run(const fs::path &inputPath, const fs::path &auxPath,
             std::fprintf(stderr,
                          "Processed input: %.2f GiB, targets=%" PRIu64
                          ", inserted INSPVA=%" PRIu64
-                         ", inserted EPH/ION/SBAS=%" PRIu64 "\n",
+                         ", inserted EPH/ION/SBAS/BASERANGEA=%" PRIu64 "\n",
                          static_cast<double>(inputReader.bytesRead) /
                              static_cast<double>(1ULL << 30),
                          stats.targetLines, stats.insertedInspvaLines,
@@ -1015,19 +1019,15 @@ int Run(const fs::path &inputPath, const fs::path &auxPath,
         const std::string &insertEol =
             inputEol.empty() ? defaultOutputEol : inputEol;
 
-        // EPH/ION/SBAS records are state-bearing navigation data. If an EPH/ION/SBAS
-        // header is older than the current target, keep it and emit it before
-        // this target instead of discarding it as stale. INSPVA remains an
-        // epoch-matched record, so stale INSPVA is still counted unmatched.
-        // This also preserves EPH/ION/SBAS records that precede the first target in
-        // input.log, including GPSCNAVEPH before the first RANGE epoch.
+        // Carry earlier auxiliary records forward, including those before the
+        // first target. Only INSPVA requires an epoch match within tolerance.
         while (hasAuxLine &&
                currentAux.gpstNs < targetTime.gpstNs - toleranceNs) {
             if (currentAux.kind == AuxRecordKind::kInspva) {
                 ++stats.unmatchedInspvaBeforeTarget;
             } else {
                 if (!WriteLine(output, currentAux.text, insertEol)) {
-                    error = "failed while writing carried-forward EPH/ION/SBAS line";
+                    error = "failed while writing carried-forward auxiliary line";
                     ok = false;
                     break;
                 }
@@ -1166,7 +1166,7 @@ int Run(const fs::path &inputPath, const fs::path &auxPath,
     std::fprintf(stderr, "  inserted INSPVA lines       : %" PRIu64 "\n", stats.insertedInspvaLines);
     std::fprintf(stderr, "  unmatched INSPVA before     : %" PRIu64 "\n", stats.unmatchedInspvaBeforeTarget);
     std::fprintf(stderr, "  unmatched INSPVA after      : %" PRIu64 "\n", stats.unmatchedInspvaAfterInput);
-    std::fprintf(stderr, "  CRC-valid EPH/ION/SBAS records   : %" PRIu64 "\n", stats.auxLines);
+    std::fprintf(stderr, "  CRC-valid EPH/ION/SBAS/BASERANGEA records   : %" PRIu64 "\n", stats.auxLines);
     std::fprintf(stderr, "    NovAtel GLOEPHEMERIS      : %" PRIu64 "\n", stats.novatelGloEphemerisLines);
     std::fprintf(stderr, "    NovAtel QZSSEPHEMERIS     : %" PRIu64 "\n", stats.novatelQzssEphemerisLines);
     std::fprintf(stderr, "    NovAtel GALEPHEMERIS      : %" PRIu64 "\n", stats.novatelGalEphemerisLines);
@@ -1176,6 +1176,7 @@ int Run(const fs::path &inputPath, const fs::path &auxPath,
     std::fprintf(stderr, "    NovAtel IONUTC            : %" PRIu64 "\n", stats.novatelIonUtcLines);
     std::fprintf(stderr, "    NovAtel BD2IONUTC         : %" PRIu64 "\n", stats.novatelBd2IonUtcLines);
     std::fprintf(stderr, "    NovAtel SBAS1A-26A,28A     : %" PRIu64 "\n", stats.novatelSbasLines);
+    std::fprintf(stderr, "    NovAtel BASERANGEA        : %" PRIu64 "\n", stats.novatelBaseRangeLines);
     std::fprintf(stderr, "    Unicore GPSION            : %" PRIu64 "\n", stats.unicoreGpsIonLines);
     std::fprintf(stderr, "    Unicore BD3ION            : %" PRIu64 "\n", stats.unicoreBd3IonLines);
     std::fprintf(stderr, "    Unicore BDSION            : %" PRIu64 "\n", stats.unicoreBdsIonLines);
@@ -1188,9 +1189,9 @@ int Run(const fs::path &inputPath, const fs::path &auxPath,
     std::fprintf(stderr, "    Unicore GLOEPH            : %" PRIu64 "\n", stats.unicoreGloEphLines);
     std::fprintf(stderr, "    Unicore GALEPH            : %" PRIu64 "\n", stats.unicoreGalEphLines);
     std::fprintf(stderr, "    Unicore IRNSSEPH          : %" PRIu64 "\n", stats.unicoreIrnssEphLines);
-    std::fprintf(stderr, "  inserted EPH/ION/SBAS lines      : %" PRIu64 "\n", stats.insertedAuxLines);
-    std::fprintf(stderr, "  unmatched EPH/ION/SBAS before   : %" PRIu64 "\n", stats.unmatchedAuxBeforeTarget);
-    std::fprintf(stderr, "  unmatched EPH/ION/SBAS after    : %" PRIu64 "\n", stats.unmatchedAuxAfterInput);
+    std::fprintf(stderr, "  inserted EPH/ION/SBAS/BASERANGEA lines      : %" PRIu64 "\n", stats.insertedAuxLines);
+    std::fprintf(stderr, "  unmatched EPH/ION/SBAS/BASERANGEA before   : %" PRIu64 "\n", stats.unmatchedAuxBeforeTarget);
+    std::fprintf(stderr, "  unmatched EPH/ION/SBAS/BASERANGEA after    : %" PRIu64 "\n", stats.unmatchedAuxAfterInput);
     std::fprintf(stderr, "  ignored other aux lines     : %" PRIu64 "\n", stats.ignoredAuxLines);
     std::fprintf(stderr, "  output                      : %s\n",
                  PathForMessage(outputPath).c_str());
@@ -1202,11 +1203,11 @@ void PrintUsage(const char *program) {
                  "Usage:\n"
                  "  %s <input.log> <aux.log>\n"
                  "  %s <input.log> <aux.log> <output.log> [tolerance_us]\n\n"
-                 "aux.log may contain INSPVA, EPH/ION, SBAS1A-SBAS26A, SBAS28A,\n"
-                 "or any mixture of them. The auxiliary file is scanned once.\n"
-                 "INSPVA is epoch-matched within tolerance. Earlier EPH/ION/SBAS records\n"
-                 "are preserved and inserted before the next CRC-valid target;\n"
-                 "EPH/ION/SBAS at the target epoch (or within tolerance) is inserted too.\n"
+                 "aux.log may mix INSPVA, EPH/ION, BASERANGEA, SBAS1A-SBAS26A and SBAS28A.\n"
+                 "The auxiliary file is scanned once in GPST order.\n"
+                 "INSPVA is epoch-matched within tolerance. Other supported records\n"
+                 "are inserted before the first CRC-valid target at or after their\n"
+                 "header time, allowing for tolerance.\n"
                  "CRC-invalid/incomplete records are silently skipped.\n"
                  "Targets: RANGE/BESTPOS/BESTVEL/PSRVEL/PSRPOS.\n"
                  "Default tolerance is 0 us.\n"
